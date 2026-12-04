@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="th" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KomaLog — ระบบบันทึกการอ่านการ์ตูนส่วนตัว</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              500: '#6366f1',
+              600: '#4f46e5',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap');
+    body { font-family: 'Anuphan', sans-serif; }
+    /* ซ่อนลูกศรในช่องกรอกตัวเลข */
+    input[type=number]::-webkit-inner-spin-button, 
+    input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200 min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // --- Helper: Encode/Decode UTF-8 Base64 สำหรับ GitHub API ---
+    const encodeBase64 = (str) => btoa(unescape(encodeURIComponent(str)));
+    const decodeBase64 = (str) => decodeURIComponent(escape(atob(str)));
+
+    // --- Helper: ย่อขนาดรูปภาพก่อนอัปโหลดขึ้น GitHub (ประหยัดพื้นที่ & โหลดไว) ---
+    const compressImage = (file, maxWidth = 450) => {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.readAsDataURL(file);
+        reader.onload = (event) => {
+          const img = new Image();
+          img.src = event.target.result;
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const scaleSize = maxWidth / img.width;
+            canvas.width = maxWidth;
+            canvas.height = img.height * scaleSize;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/webp', 0.82);
+            resolve(dataUrl.split(',')[1]); // ส่งกลับเฉพาะ Base64 string
+          };
+        };
+      });
+    };
+
+    // --- Helper: สร้างสีปกอัตโนมัติกรณีไม่อัปโหลดรูป ---
+    const getGradientFromTitle = (title) => {
+      const gradients = [
+        'from-indigo-600 to-purple-700',
+        'from-emerald-600 to-teal-800',
+        'from-rose-600 to-pink-800',
+        'from-amber-600 to-orange-800',
+        'from-cyan-600 to-blue-800',
+        'from-fuchsia-600 to-indigo-800'
+      ];
+      let hash = 0;
+      for (let i = 0; i < title.length; i++) hash = title.charCodeAt(i) + ((hash << 5) - hash);
+      return gradients[Math.abs(hash) % gradients.length];
+    };
+
+    function App() {
+      // --- Config State (เก็บใน LocalStorage ของเครื่อง) ---
+      const [config, setConfig] = useState(() => {
+        const saved = localStorage.getItem('komalog_config');
+        return saved ? JSON.parse(saved) : { owner: '', repo: 'komalog', token: '' };
+      });
+      const [showSettings, setShowSettings] = useState(!config.token || !config.owner);
+
+      // --- Data & Sync State ---
+      const [items, setItems] = useState([]);
+      const [fileSha, setFileSha] = useState(null);
+      const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | saved | error
+      const [errorMessage, setErrorMessage] = useState('');
+      const [coverCache, setCoverCache] = useState({}); // เก็บ Base64 รูปสำหรับ Private Repo
+
+      // --- UI & Filter State ---
+      const [darkMode, setDarkMode] = useState(() => localStorage.getItem('komalog_theme') !== 'light');
+      const [viewMode, setViewMode] = useState(() => localStorage.getItem('komalog_view') || 'grid'); // grid | list
+      const [activeTab, setActiveTab] = useState('active'); // active (กำลังอ่าน+ดอง) | completed (อ่านจบแล้ว)
+      const [statusFilter, setStatusFilter] = useState('all'); // all | reading | on_hold
+      const [searchQuery, setSearchQuery] = useState('');
+
+      // --- Modal State (เพิ่ม/แก้ไขเรื่อง) ---
+      const [isModalOpen, setIsModalOpen] = useState(false);
+      const [editingItem, setEditingItem] = useState(null);
+      const [formData, setFormData] = useState({ title: '', url: '', chapter: '1', status: 'reading', coverFile: null, coverPreview: '' });
+      const [isSavingModal, setIsSavingModal] = useState(false);
+
+      // --- Inline Chapter Edit State ---
+      const [editingChapterId, setEditingChapterId] = useState(null);
+      const [tempChapterVal, setTempChapterVal] = useState('');
+
+      // Sync Theme & View to LocalStorage
+      useEffect(() => {
+        document.documentElement.classList.toggle('dark', darkMode);
+        localStorage.setItem('komalog_theme', darkMode ? 'dark' : 'light');
+      }, [darkMode]);
+
+      useEffect(() => {
+        localStorage.setItem('komalog_view', viewMode);
+      }, [viewMode]);
+
+      // โหลดข้อมูลจาก GitHub เมื่อตั้งค่าครบ
+      useEffect(() => {
+        if (config.owner && config.repo && config.token) {
+          fetchDataFromGitHub();
+        }
+      }, [config]);
+
+      // --- GitHub API: ดึงไฟล์ data.json ---
+      const fetchDataFromGitHub = async () => {
+        setSyncStatus('syncing');
+        setErrorMessage('');
+        try {
+          const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}/contents/data.json`, {
+            headers: {
+              Authorization: `Bearer ${config.token}`,
+              Accept: 'application/vnd.github.v3+json',
+            },
+            cache: 'no-store'
+          });
+
+          if (res.status === 404) {
+            // ยังไม่มีไฟล์ data.json -> สร้างไฟล์เริ่มต้น
+            setItems([]);
+            setFileSha(null);
+            setSyncStatus('saved');
+            return;
+          }
+
+          if (!res.ok) throw new Error(`GitHub Error: ${res.status} (ตรวจสอบชื่อผู้ใช้, ชื่อ Repo หรือ Token)`);
+
+          const data = await res.json();
+          setFileSha(data.sha);
+          const parsedItems = JSON.parse(decodeBase64(data.content));
+          setItems(parsedItems);
+          setSyncStatus('saved');
+
+          // โหลดรูปปกจาก Private Repo มาแสดงผล
+          parsedItems.forEach(item => {
+            if (item.coverPath && !coverCache[item.coverPath]) {
+              fetchPrivateImage(item.coverPath);
+            }
+          });
+        } catch (err) {
+          setSyncStatus('error');
+          setErrorMessage(err.message);
+        }
+      };
+
+      // --- GitHub API: ดึงรูปภาพจาก Private Repo ---
+      const fetchPrivateImage = async (path) => {
+        try {
+          const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}/contents/${path}`, {
+            headers: { Authorization: `Bearer ${config.token}` }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const base64Clean = data.content.replace(/\n/g, '');
+            setCoverCache(prev => ({ ...prev, [path]: `data:image/webp;base64,${base64Clean}` }));
+          }
+        } catch (e) {
+          console.error('โหลดรูปปกไม่สำเร็จ:', path);
+        }
+      };
+
+      // --- GitHub API: บันทึกข้อมูลลง data.json (รองรับ Optimistic UI & Queue) ---
+      const saveQueueRef = useRef(Promise.resolve());
+      const latestShaRef = useRef(fileSha);
+      useEffect(() => { latestShaRef.current = fileSha; }, [fileSha]);
+
+      const persistToGitHub = (updatedItems) => {
+        setSyncStatus('syncing');
+        saveQueueRef.current = saveQueueRef.current.then(async () => {
+          try {
+            const body = {
+              message: `Update KomaLog (${new Date().toLocaleTimeString('th-TH')})`,
+              content: encodeBase64(JSON.stringify(updatedItems, null, 2)),
+            };
+            if (latestShaRef.current) body.sha = latestShaRef.current;
+
+            const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}/contents/data.json`, {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${config.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(body)
+            });
+
+            if (!res.ok) throw new Error('บันทึกข้อมูลลง GitHub ไม่สำเร็จ');
+            const result = await res.json();
+            latestShaRef.current = result.content.sha;
+            setFileSha(result.content.sha);
+            setSyncStatus('saved');
+          } catch (err) {
+            setSyncStatus('error');
+            setErrorMessage(err.message);
+          }
+        });
+      };
+
+      // --- GitHub API: อัปโหลดรูปปก ---
+      const uploadCoverToGitHub = async (base64Content, fileName) => {
+        const path = `covers/${fileName}`;
+        const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}/contents/${path}`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            message: `Upload cover ${fileName}`,
+            content: base64Content
+          })
+        });
+        if (!res.ok) throw new Error('อัปโหลดรูปปกไม่สำเร็จ');
+        setCoverCache(prev => ({ ...prev, [path]: `data:image/webp;base64,${base64Content}` }));
+        return path;
+      };
+
+      // --- Actions: เพิ่มตอน (+1, +2, +3) ---
+      const handleIncrement = (id, amount) => {
+        const updated = items.map(item => {
+          if (item.id === id) {
+            const nextChap = Math.round((Number(item.currentChapter) + amount) * 10) / 10;
+            return { ...item, currentChapter: nextChap, updatedAt: Date.now() };
+          }
+          return item;
+        });
+        setItems(updated);
+        persistToGitHub(updated);
+      };
+
+      // --- Actions: แก้ไขเลขตอนแบบพิมพ์เอง ---
+      const handleSaveInlineChapter = (id) => {
+        const val = parseFloat(tempChapterVal);
+        if (!isNaN(val) && val >= 0) {
+          const updated = items.map(item => 
+            item.id === id ? { ...item, currentChapter: val, updatedAt: Date.now() } : item
+          );
+          setItems(updated);
+          persistToGitHub(updated);
+        }
+        setEditingChapterId(null);
+      };
+
+      // --- Actions: เปลี่ยนสถานะ (กำลังอ่าน / ดอง / อ่านจบ) ---
+      const handleStatusChange = (id, newStatus) => {
+        const updated = items.map(item => 
+          item.id === id ? { ...item, status: newStatus, updatedAt: Date.now() } : item
+        );
+        setItems(updated);
+        persistToGitHub(updated);
+      };
+
+      // --- Actions: ลบเรื่อง (เลิกอ่าน) ---
+      const handleDelete = (id, title) => {
+        if (!confirm(`ต้องการลบ "${title}" ออกจากรายการใช่ไหม?`)) return;
+        const updated = items.filter(item => item.id !== id);
+        setItems(updated);
+        persistToGitHub(updated);
+      };
+
+      // --- Actions: บันทึกฟอร์มเพิ่ม/แก้ไขเรื่อง ---
+      const handleFormSubmit = async (e) => {
+        e.preventDefault();
+        if (!formData.title.trim()) return;
+        setIsSavingModal(true);
+
+        try {
+          let coverPath = editingItem ? editingItem.coverPath : null;
+          if (formData.coverFile) {
+            const compressedBase64 = await compressImage(formData.coverFile);
+            const fileName = `${Date.now()}.webp`;
+            coverPath = await uploadCoverToGitHub(compressedBase64, fileName);
+          }
+
+          let formattedUrl = formData.url.trim();
+          if (formattedUrl && !/^https?:\/\//i.test(formattedUrl)) {
+            formattedUrl = 'https://' + formattedUrl;
+          }
+
+          let updated;
+          if (editingItem) {
+            updated = items.map(item => item.id === editingItem.id ? {
+              ...item,
+              title: formData.title.trim(),
+              url: formattedUrl,
+              currentChapter: parseFloat(formData.chapter) || 0,
+              status: formData.status,
+              coverPath,
+              updatedAt: Date.now()
+            } : item);
+          } else {
+            const newItem = {
+              id: Date.now().toString(),
+              title: formData.title.trim(),
+              url: formattedUrl,
+              currentChapter: parseFloat(formData.chapter) || 0,
+              status: formData.status,
+              coverPath,
+              updatedAt: Date.now()
+            };
+            updated = [newItem, ...items];
+          }
+
+          setItems(updated);
+          persistToGitHub(updated);
+          setIsModalOpen(false);
+        } catch (err) {
+          alert(err.message);
+        } finally {
+          setIsSavingModal(false);
+        }
+      };
+
+      const openAddModal = () => {
+        setEditingItem(null);
+        setFormData({ title: '', url: '', chapter: '1', status: 'reading', coverFile: null, coverPreview: '' });
+        setIsModalOpen(true);
+      };
+
+      const openEditModal = (item) => {
+        setEditingItem(item);
+        setFormData({
+          title: item.title,
+          url: item.url || '',
+          chapter: item.currentChapter.toString(),
+          status: item.status,
+          coverFile: null,
+          coverPreview: item.coverPath ? coverCache[item.coverPath] : ''
+        });
+        setIsModalOpen(true);
+      };
+
+      // --- กรองและเรียงลำดับข้อมูล (อัปเดตล่าสุดอยู่บนสุดเสมอ) ---
+      const filteredItems = items
+        .filter(item => {
+          if (activeTab === 'completed') return item.status === 'completed';
+          if (item.status === 'completed') return false;
+          if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+          return true;
+        })
+        .filter(item => item.title.toLowerCase().includes(searchQuery.toLowerCase()))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+
+      const activeCount = items.filter(i => i.status !== 'completed').length;
+      const completedCount = items.filter(i => i.status === 'completed').length;
+
+      return (
+        <div className="max-w-6xl mx-auto px-4 py-6 pb-24">
+          {/* --- Top Navbar --- */}
+          <header className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-indigo-500/30">
+                K
+              </div>
+              <div>
+                <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
+                  KomaLog
+                  {/* Sync Status Badge */}
+                  {syncStatus === 'syncing' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 animate-pulse">กำลังบันทึก...</span>}
+                  {syncStatus === 'saved' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500">ซิงค์แล้ว</span>}
+                  {syncStatus === 'error' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500">ผิดพลาด</span>}
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400">คลังบันทึกการอ่านส่วนตัว</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* สลับโหมด Grid / List */}
+              <div className="flex bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-lg">
+                <button
+                  onClick={() => setViewMode('grid')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'grid' ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'}`}
+                  title="มุมมองการ์ด"
+                >
+                  การ์ด
+                </button>
+                <button
+                  onClick={() => setViewMode('list')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'list' ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'}`}
+                  title="มุมมองรายการ"
+                >
+                  รายการ
+                </button>
+              </div>
+
+              {/* สลับ Dark / Light Mode */}
+              <button
+                onClick={() => setDarkMode(!darkMode)}
+                className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
+                title="สลับธีมสี"
+              >
+                {darkMode ? '☀️' : '🌙'}
+              </button>
+
+              {/* ปุ่มตั้งค่า GitHub */}
+              <button
+                onClick={() => setShowSettings(!showSettings)}
+                className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
+                title="ตั้งค่า GitHub"
+              >
+                ⚙️
+              </button>
+
+              {/* ปุ่มเพิ่มเรื่องใหม่ */}
+              <button
+                onClick={openAddModal}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-md shadow-indigo-500/20 transition flex items-center gap-1.5"
+              >
+                <span>+ เพิ่มเรื่อง</span>
+              </button>
+            </div>
+          </header>
+
+          {/* --- Error Alert --- */}
+          {errorMessage && (
+            <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm flex justify-between items-center">
+              <span>⚠️ {errorMessage}</span>
+              <button onClick={fetchDataFromGitHub} className="underline font-medium">ลองใหม่</button>
+            </div>
+          )}
+
+          {/* --- GitHub Connection Settings Panel --- */}
+          {showSettings && (
+            <div className="mt-6 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+              <h2 className="text-base font-bold mb-1">เชื่อมต่อฐานข้อมูล GitHub ส่วนตัว</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">ข้อมูลทั้งหมดจะถูกเก็บในเบราว์เซอร์เครื่องนี้และซิงค์ตรงไปยัง Repository ของคุณ</p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">GitHub Username (ชื่อบัญชี)</label>
+                  <input
+                    type="text"
+                    placeholder="เช่น somchai-dev"
+                    value={config.owner}
+                    onChange={e => setConfig({ ...config, owner: e.target.value.trim() })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Repository Name</label>
+                  <input
+                    type="text"
+                    placeholder="komalog"
+                    value={config.repo}
+                    onChange={e => setConfig({ ...config, repo: e.target.value.trim() })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Personal Access Token</label>
+                  <input
+                    type="password"
+                    placeholder="github_pat_..."
+                    value={config.token}
+                    onChange={e => setConfig({ ...config, token: e.target.value.trim() })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  onClick={() => {
+                    localStorage.setItem('komalog_config', JSON.stringify(config));
+                    setShowSettings(false);
+                    fetchDataFromGitHub();
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+                >
+                  บันทึกและเชื่อมต่อ
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* --- Navigation Tabs & Search/Filter Bar --- */}
+          <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            {/* แท็บหลัก: หน้าหลัก vs คลังอ่านจบ */}
+            <div className="flex gap-2">
+              <button
+                onClick={() => setActiveTab('active')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${activeTab === 'active' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'}`}
+              >
+                กำลังติดตาม ({activeCount})
+              </button>
+              <button
+                onClick={() => setActiveTab('completed')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${activeTab === 'completed' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'}`}
+              >
+                อ่านจบแล้ว ({completedCount})
+              </button>
+            </div>
+
+            {/* ช่องค้นหา + ตัวกรองสถานะ */}
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab === 'active' && (
+                <select
+                  value={statusFilter}
+                  onChange={e => setStatusFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500"
+                >
+                  <option value="all">สถานะ: ทั้งหมด</option>
+                  <option value="reading">📖 กำลังอ่าน</option>
+                  <option value="on_hold">⏸️ ดองไว้</option>
+                </select>
+              )}
+
+              <input
+                type="text"
+                placeholder="ค้นหาชื่อเรื่อง..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500 w-full sm:w-56"
+              />
+            </div>
+          </div>
+
+          {/* --- Empty State --- */}
+          {filteredItems.length === 0 ? (
+            <div className="mt-16 text-center py-12 px-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">
+              <p className="text-slate-500 dark:text-slate-400 text-base">ยังไม่มีรายการการ์ตูนในหมวดนี้</p>
+              {activeTab === 'active' && (
+                <button onClick={openAddModal} className="mt-3 text-indigo-500 hover:underline text-sm font-medium">
+                  + กดเพิ่มเรื่องแรกของคุณเลย
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'grid' ? (
+            /* ================= GRID VIEW (มุมมองการ์ดรูปปก) ================= */
+            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+              {filteredItems.map(item => {
+                const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                return (
+                  <div key={item.id} className="group bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col shadow-sm hover:shadow-md transition">
+                    {/* ส่วนรูปปก (คลิกแล้วเด้งไปหน้าเว็บอ่านในแท็บใหม่) */}
+                    <a
+                      href={item.url || '#'}
+                      target={item.url ? '_blank' : '_self'}
+                      rel="noopener noreferrer"
+                      onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                      className="relative aspect-[3/4] w-full overflow-hidden block bg-slate-800"
+                    >
+                      {coverUrl ? (
+                        <img src={coverUrl} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                      ) : (
+                        <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title)} flex items-center justify-center p-4 text-center`}>
+                          <span className="text-white/90 font-bold text-lg line-clamp-3">{item.title}</span>
+                        </div>
+                      )}
+                      {/* ป้ายสถานะมุมซ้ายบน */}
+                      <span className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-semibold backdrop-blur-md ${
+                        item.status === 'reading' ? 'bg-indigo-600/85 text-white' :
+                        item.status === 'on_hold' ? 'bg-amber-500/90 text-slate-950' :
+                        'bg-emerald-600/85 text-white'
+                      }`}>
+                        {item.status === 'reading' ? 'กำลังอ่าน' : item.status === 'on_hold' ? 'ดอง' : 'อ่านจบ'}
+                      </span>
+                    </a>
+
+                    {/* รายละเอียดและปุ่มควบคุม */}
+                    <div className="p-3 flex-1 flex flex-col justify-between">
+                      <div>
+                        <a
+                          href={item.url || '#'}
+                          target={item.url ? '_blank' : '_self'}
+                          rel="noopener noreferrer"
+                          onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                          className="font-bold text-sm line-clamp-2 hover:text-indigo-500 transition leading-snug"
+                          title={item.title}
+                        >
+                          {item.title}
+                        </a>
+                      </div>
+
+                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                        {/* ตัวเลขตอน (คลิกเพื่อพิมพ์แก้เลขได้ทันที) */}
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs text-slate-500 dark:text-slate-400">ตอนที่</span>
+                          {editingChapterId === item.id ? (
+                            <input
+                              type="number"
+                              step="any"
+                              autoFocus
+                              value={tempChapterVal}
+                              onChange={e => setTempChapterVal(e.target.value)}
+                              onBlur={() => handleSaveInlineChapter(item.id)}
+                              onKeyDown={e => e.key === 'Enter' && handleSaveInlineChapter(item.id)}
+                              className="w-20 px-1.5 py-0.5 text-right text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
+                            />
+                          ) : (
+                            <button
+                              onClick={() => { setEditingChapterId(item.id); setTempChapterVal(item.currentChapter.toString()); }}
+                              className="text-base font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                              title="คลิกเพื่อพิมพ์เลขตอน"
+                            >
+                              {item.currentChapter}
+                            </button>
+                          )}
+                        </div>
+
+                        {/* ปุ่มลัด +1 +2 +3 */}
+                        <div className="grid grid-cols-3 gap-1 mb-2">
+                          {[1, 2, 3].map(num => (
+                            <button
+                              key={num}
+                              onClick={() => handleIncrement(item.id, num)}
+                              className="py-1 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:hover:bg-indigo-600 text-xs font-semibold transition"
+                            >
+                              +{num}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* แถบจัดการสถานะ / แก้ไข / ลบ */}
+                        <div className="flex items-center justify-between gap-1 pt-1">
+                          <select
+                            value={item.status}
+                            onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                            className="text-[11px] bg-transparent text-slate-500 dark:text-slate-400 outline-none cursor-pointer hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            <option value="reading" className="dark:bg-slate-900">📖 กำลังอ่าน</option>
+                            <option value="on_hold" className="dark:bg-slate-900">⏸️ ดอง</option>
+                            <option value="completed" className="dark:bg-slate-900">✅ อ่านจบ</option>
+                          </select>
+
+                          <div className="flex items-center gap-1.5">
+                            <button onClick={() => openEditModal(item)} className="text-xs text-slate-400 hover:text-indigo-500" title="แก้ไขข้อมูล">✏️</button>
+                            <button onClick={() => handleDelete(item.id, item.title)} className="text-xs text-slate-400 hover:text-rose-500" title="ลบเรื่องนี้">🗑️</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* ================= LIST VIEW (มุมมองรายการกะทัดรัด) ================= */
+            <div className="mt-6 flex flex-col gap-2.5">
+              {filteredItems.map(item => {
+                const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                return (
+                  <div key={item.id} className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shadow-sm">
+                    {/* ซ้าย: รูปเล็ก + ชื่อเรื่อง (คลิกเปิดแท็บใหม่) */}
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <a
+                        href={item.url || '#'}
+                        target={item.url ? '_blank' : '_self'}
+                        rel="noopener noreferrer"
+                        onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                        className="w-11 h-14 rounded-lg overflow-hidden shrink-0 bg-slate-800 block"
+                      >
+                        {coverUrl ? (
+                          <img src={coverUrl} alt={item.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title)} flex items-center justify-center text-white font-bold text-xs`}>
+                            {item.title.slice(0, 2)}
+                          </div>
+                        )}
+                      </a>
+                      <div className="min-w-0">
+                        <a
+                          href={item.url || '#'}
+                          target={item.url ? '_blank' : '_self'}
+                          rel="noopener noreferrer"
+                          onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                          className="font-bold text-sm sm:text-base hover:text-indigo-500 transition truncate block"
+                        >
+                          {item.title}
+                        </a>
+                        <div className="flex items-center gap-2 mt-1">
+                          <select
+                            value={item.status}
+                            onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                            className={`text-xs px-2 py-0.5 rounded-md font-medium outline-none cursor-pointer ${
+                              item.status === 'reading' ? 'bg-indigo-500/10 text-indigo-500' :
+                              item.status === 'on_hold' ? 'bg-amber-500/10 text-amber-500' :
+                              'bg-emerald-500/10 text-emerald-500'
+                            }`}
+                          >
+                            <option value="reading" className="dark:bg-slate-900">กำลังอ่าน</option>
+                            <option value="on_hold" className="dark:bg-slate-900">ดอง</option>
+                            <option value="completed" className="dark:bg-slate-900">อ่านจบ</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ขวา: เลขตอน + ปุ่ม +1 +2 +3 + แก้ไข/ลบ */}
+                    <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-slate-400">ตอน</span>
+                        {editingChapterId === item.id ? (
+                          <input
+                            type="number"
+                            step="any"
+                            autoFocus
+                            value={tempChapterVal}
+                            onChange={e => setTempChapterVal(e.target.value)}
+                            onBlur={() => handleSaveInlineChapter(item.id)}
+                            onKeyDown={e => e.key === 'Enter' && handleSaveInlineChapter(item.id)}
+                            className="w-16 px-1.5 py-1 text-center text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
+                          />
+                        ) : (
+                          <button
+                            onClick={() => { setEditingChapterId(item.id); setTempChapterVal(item.currentChapter.toString()); }}
+                            className="text-base font-bold text-indigo-600 dark:text-indigo-400 hover:underline px-1"
+                            title="คลิกเพื่อพิมพ์เลขตอน"
+                          >
+                            {item.currentChapter}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3].map(num => (
+                          <button
+                            key={num}
+                            onClick={() => handleIncrement(item.id, num)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:hover:bg-indigo-600 text-xs font-semibold transition"
+                          >
+                            +{num}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pl-1">
+                        <button onClick={() => openEditModal(item)} className="p-1.5 text-slate-400 hover:text-indigo-500" title="แก้ไข">✏️</button>
+                        <button onClick={() => handleDelete(item.id, item.title)} className="p-1.5 text-slate-400 hover:text-rose-500" title="ลบ">🗑️</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ================= MODAL เพิ่ม / แก้ไขการ์ตูน ================= */}
+          {isModalOpen && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl">
+                <h2 className="text-lg font-bold mb-4">{editingItem ? 'แก้ไขข้อมูลการ์ตูน' : 'เพิ่มการ์ตูนเรื่องใหม่'}</h2>
+                <form onSubmit={handleFormSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">ชื่อเรื่อง *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="เช่น Solo Leveling"
+                      value={formData.title}
+                      onChange={e => setFormData({ ...formData, title: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">ลิงก์สำหรับอ่าน (URL)</label>
+                    <input
+                      type="text"
+                      placeholder="https://..."
+                      value={formData.url}
+                      onChange={e => setFormData({ ...formData, url: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium mb-1">อ่านถึงตอนที่</label>
+                      <input
+                        type="number"
+                        step="any"
+                        required
+                        value={formData.chapter}
+                        onChange={e => setFormData({ ...formData, chapter: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">สถานะ</label>
+                      <select
+                        value={formData.status}
+                        onChange={e => setFormData({ ...formData, status: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                      >
+                        <option value="reading">กำลังอ่าน</option>
+                        <option value="on_hold">ดอง</option>
+                        <option value="completed">อ่านจบแล้ว</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">รูปหน้าปก (ไม่บังคับ)</label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={e => {
+                        const file = e.target.files[0];
+                        if (file) {
+                          setFormData({ ...formData, coverFile: file, coverPreview: URL.createObjectURL(file) });
+                        }
+                      }}
+                      className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-600 dark:file:bg-indigo-500/10 dark:file:text-indigo-400 hover:file:bg-indigo-100"
+                    />
+                    {formData.coverPreview && (
+                      <img src={formData.coverPreview} alt="Preview" className="mt-2 h-28 rounded-lg object-cover border border-slate-700" />
+                    )}
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setIsModalOpen(false)}
+                      className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingModal}
+                      className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
+                    >
+                      {isSavingModal ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
