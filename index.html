@@ -63,7 +63,10 @@
     };
 
     // --- Helper: สร้างสีปกอัตโนมัติกรณีไม่อัปโหลดรูป ---
-    const getGradientFromTitle = (title) => {
+    const getGradientFromTitle = (title, isDarkWorld = false) => {
+      if (isDarkWorld) {
+        return 'from-rose-900 via-purple-950 to-slate-950';
+      }
       const gradients = [
         'from-indigo-600 to-purple-700',
         'from-emerald-600 to-teal-800',
@@ -92,9 +95,10 @@
       const [errorMessage, setErrorMessage] = useState('');
       const [coverCache, setCoverCache] = useState({});
 
-      // --- UI & Filter State ---
+      // --- UI, Theme & Dark World State ---
       const [darkMode, setDarkMode] = useState(() => localStorage.getItem('komalog_theme') !== 'light');
       const [viewMode, setViewMode] = useState(() => localStorage.getItem('komalog_view') || 'grid');
+      const [isDarkWorldMode, setIsDarkWorldMode] = useState(false); // ค่าเริ่มต้นปิดไว้เสมอเพื่อความปลอดภัย
       const [activeTab, setActiveTab] = useState('active');
       const [statusFilter, setStatusFilter] = useState('all');
       const [searchQuery, setSearchQuery] = useState('');
@@ -102,7 +106,15 @@
       // --- Modal State ---
       const [isModalOpen, setIsModalOpen] = useState(false);
       const [editingItem, setEditingItem] = useState(null);
-      const [formData, setFormData] = useState({ title: '', url: '', chapter: '1', status: 'reading', coverFile: null, coverPreview: '' });
+      const [formData, setFormData] = useState({
+        title: '',
+        url: '',
+        chapter: '1',
+        status: 'reading',
+        isDarkWorld: false,
+        coverFile: null,
+        coverPreview: ''
+      });
       const [isSavingModal, setIsSavingModal] = useState(false);
       const [isDragging, setIsDragging] = useState(false);
 
@@ -111,9 +123,9 @@
       const [tempChapterVal, setTempChapterVal] = useState('');
 
       useEffect(() => {
-        document.documentElement.classList.toggle('dark', darkMode);
+        document.documentElement.classList.toggle('dark', darkMode || isDarkWorldMode);
         localStorage.setItem('komalog_theme', darkMode ? 'dark' : 'light');
-      }, [darkMode]);
+      }, [darkMode, isDarkWorldMode]);
 
       useEffect(() => {
         localStorage.setItem('komalog_view', viewMode);
@@ -125,7 +137,17 @@
         }
       }, [config]);
 
-      // --- ดักจับการกด Ctrl+V (วางรูปภาพจาก Clipboard) เมื่อเปิดหน้าต่างเพิ่ม/แก้ไข ---
+      // โหลดรูปปกเฉพาะรายการที่ตรงกับโหมดปัจจุบัน (แยกโหลดรูป Dark World เฉพาะตอนเปิดโหมด)
+      useEffect(() => {
+        items.forEach(item => {
+          const itemIsDW = Boolean(item.isDarkWorld);
+          if (itemIsDW === isDarkWorldMode && item.coverPath && !coverCache[item.coverPath]) {
+            fetchPrivateImage(item.coverPath);
+          }
+        });
+      }, [items, isDarkWorldMode]);
+
+      // --- ดักจับการกด Ctrl+V ---
       useEffect(() => {
         if (!isModalOpen) return;
 
@@ -149,7 +171,6 @@
         return () => window.removeEventListener('paste', handleWindowPaste);
       }, [isModalOpen]);
 
-      // --- ฟังก์ชันจัดการไฟล์รูปที่รับเข้ามา (จาก Paste / Drop / Browse) ---
       const applyImageFile = (file) => {
         if (!file || !file.type.startsWith('image/')) return;
         setFormData(prev => ({
@@ -186,12 +207,6 @@
           const parsedItems = JSON.parse(decodeBase64(data.content));
           setItems(parsedItems);
           setSyncStatus('saved');
-
-          parsedItems.forEach(item => {
-            if (item.coverPath && !coverCache[item.coverPath]) {
-              fetchPrivateImage(item.coverPath);
-            }
-          });
         } catch (err) {
           setSyncStatus('error');
           setErrorMessage(err.message);
@@ -317,7 +332,6 @@
             const fileName = `${Date.now()}.webp`;
             coverPath = await uploadCoverToGitHub(compressedBase64, fileName);
           } else if (!formData.coverPreview) {
-            // กรณีกดลบรูปปกออก
             coverPath = null;
           }
 
@@ -334,6 +348,7 @@
               url: formattedUrl,
               currentChapter: parseFloat(formData.chapter) || 0,
               status: formData.status,
+              isDarkWorld: Boolean(formData.isDarkWorld),
               coverPath,
               updatedAt: Date.now()
             } : item);
@@ -344,6 +359,7 @@
               url: formattedUrl,
               currentChapter: parseFloat(formData.chapter) || 0,
               status: formData.status,
+              isDarkWorld: Boolean(formData.isDarkWorld),
               coverPath,
               updatedAt: Date.now()
             };
@@ -362,7 +378,16 @@
 
       const openAddModal = () => {
         setEditingItem(null);
-        setFormData({ title: '', url: '', chapter: '1', status: 'reading', coverFile: null, coverPreview: '' });
+        // ถ้ากำลังเปิดโหมด Dark World อยู่ จะติ๊กช่อง Dark World ให้อัตโนมัติ
+        setFormData({
+          title: '',
+          url: '',
+          chapter: '1',
+          status: 'reading',
+          isDarkWorld: isDarkWorldMode,
+          coverFile: null,
+          coverPreview: ''
+        });
         setIsModalOpen(true);
       };
 
@@ -373,13 +398,17 @@
           url: item.url || '',
           chapter: item.currentChapter.toString(),
           status: item.status,
+          isDarkWorld: Boolean(item.isDarkWorld),
           coverFile: null,
           coverPreview: item.coverPath ? coverCache[item.coverPath] : ''
         });
         setIsModalOpen(true);
       };
 
-      const filteredItems = items
+      // --- กรองข้อมูลตามโหมด (Normal vs Dark World) ---
+      const modeItems = items.filter(item => Boolean(item.isDarkWorld) === isDarkWorldMode);
+
+      const filteredItems = modeItems
         .filter(item => {
           if (activeTab === 'completed') return item.status === 'completed';
           if (item.status === 'completed') return false;
@@ -389,225 +418,371 @@
         .filter(item => item.title.toLowerCase().includes(searchQuery.toLowerCase()))
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
-      const activeCount = items.filter(i => i.status !== 'completed').length;
-      const completedCount = items.filter(i => i.status === 'completed').length;
+      const activeCount = modeItems.filter(i => i.status !== 'completed').length;
+      const completedCount = modeItems.filter(i => i.status === 'completed').length;
+
+      // สีธีมหลักตามโหมด
+      const accentBg = isDarkWorldMode ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700';
+      const accentText = isDarkWorldMode ? 'text-rose-500 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400';
 
       return (
-        <div className="max-w-6xl mx-auto px-4 py-6 pb-24">
-          {/* --- Top Navbar --- */}
-          <header className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-indigo-500/30">
-                K
-              </div>
-              <div>
-                <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
-                  KomaLog
-                  {syncStatus === 'syncing' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 animate-pulse">กำลังบันทึก...</span>}
-                  {syncStatus === 'saved' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500">ซิงค์แล้ว</span>}
-                  {syncStatus === 'error' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500">ผิดพลาด</span>}
-                </h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400">คลังบันทึกการอ่านส่วนตัว</p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="flex bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-lg">
-                <button
-                  onClick={() => setViewMode('grid')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'grid' ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'}`}
-                >
-                  การ์ด
-                </button>
-                <button
-                  onClick={() => setViewMode('list')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'list' ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'}`}
-                >
-                  รายการ
-                </button>
-              </div>
-
-              <button
-                onClick={() => setDarkMode(!darkMode)}
-                className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
-                title="สลับธีมสี"
-              >
-                {darkMode ? '☀️' : '🌙'}
-              </button>
-
-              <button
-                onClick={() => setShowSettings(!showSettings)}
-                className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
-                title="ตั้งค่า GitHub"
-              >
-                ⚙️
-              </button>
-
-              <button
-                onClick={openAddModal}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-md shadow-indigo-500/20 transition flex items-center gap-1.5"
-              >
-                <span>+ เพิ่มเรื่อง</span>
-              </button>
-            </div>
-          </header>
-
-          {/* --- Error Alert --- */}
-          {errorMessage && (
-            <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm flex justify-between items-center">
-              <span>⚠️ {errorMessage}</span>
-              <button onClick={fetchDataFromGitHub} className="underline font-medium">ลองใหม่</button>
-            </div>
-          )}
-
-          {/* --- GitHub Settings Panel --- */}
-          {showSettings && (
-            <div className="mt-6 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <h2 className="text-base font-bold mb-1">เชื่อมต่อฐานข้อมูล GitHub ส่วนตัว</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">ข้อมูลทั้งหมดจะถูกเก็บในเบราว์เซอร์เครื่องนี้และซิงค์ตรงไปยัง Repository ของคุณ</p>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">GitHub Username</label>
-                  <input
-                    type="text"
-                    placeholder="เช่น somchai-dev"
-                    value={config.owner}
-                    onChange={e => setConfig({ ...config, owner: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
-                  />
+        <div className={`min-h-screen transition-colors duration-300 ${isDarkWorldMode ? 'bg-zinc-950 text-zinc-100' : ''}`}>
+          <div className="max-w-6xl mx-auto px-4 py-6 pb-24">
+            {/* --- Top Navbar --- */}
+            <header className={`flex flex-wrap items-center justify-between gap-4 pb-6 border-b ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold text-xl shadow-lg transition-colors ${isDarkWorldMode ? 'bg-rose-600 shadow-rose-600/30' : 'bg-indigo-600 shadow-indigo-500/30'}`}>
+                  {isDarkWorldMode ? '🔞' : 'K'}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">Repository Name</label>
-                  <input
-                    type="text"
-                    placeholder="komalog"
-                    value={config.repo}
-                    onChange={e => setConfig({ ...config, repo: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Personal Access Token</label>
-                  <input
-                    type="password"
-                    placeholder="github_pat_..."
-                    value={config.token}
-                    onChange={e => setConfig({ ...config, token: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
-                  />
+                  <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
+                    {isDarkWorldMode ? 'Dark World' : 'KomaLog'}
+                    {syncStatus === 'syncing' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 animate-pulse">กำลังบันทึก...</span>}
+                    {syncStatus === 'saved' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500">ซิงค์แล้ว</span>}
+                    {syncStatus === 'error' && <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500">ผิดพลาด</span>}
+                  </h1>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isDarkWorldMode ? 'คลังลับส่วนตัว (ซ่อนจากหน้าปกติ)' : 'คลังบันทึกการอ่านส่วนตัว'}
+                  </p>
                 </div>
               </div>
-              <div className="mt-4 flex justify-end gap-2">
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* ปุ่มเปิด/ปิด โหมด Dark World */}
                 <button
-                  onClick={() => {
-                    localStorage.setItem('komalog_config', JSON.stringify(config));
-                    setShowSettings(false);
-                    fetchDataFromGitHub();
-                  }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+                  onClick={() => setIsDarkWorldMode(!isDarkWorldMode)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 border ${
+                    isDarkWorldMode
+                      ? 'bg-rose-600 text-white border-rose-500 shadow-md shadow-rose-600/25'
+                      : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-transparent hover:border-rose-500/40 hover:text-rose-500'
+                  }`}
+                  title="สลับเข้า/ออก โหมด Dark World"
                 >
-                  บันทึกและเชื่อมต่อ
+                  <span>🔞</span>
+                  <span>{isDarkWorldMode ? 'Dark World: เปิด' : 'Dark World'}</span>
+                </button>
+
+                {/* สลับโหมด Grid / List */}
+                <div className="flex bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-lg">
+                  <button
+                    onClick={() => setViewMode('grid')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${viewMode === 'grid' ? `bg-white dark:bg-slate-700 shadow-sm ${accentText}` : 'text-slate-600 dark:text-slate-400'}`}
+                  >
+                    การ์ด
+                  </button>
+                  <button
+                    onClick={() => setViewMode('list')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${viewMode === 'list' ? `bg-white dark:bg-slate-700 shadow-sm ${accentText}` : 'text-slate-600 dark:text-slate-400'}`}
+                  >
+                    รายการ
+                  </button>
+                </div>
+
+                {/* สลับ Dark / Light Mode (แสดงเฉพาะตอนอยู่โหมดปกติ) */}
+                {!isDarkWorldMode && (
+                  <button
+                    onClick={() => setDarkMode(!darkMode)}
+                    className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
+                    title="สลับธีมสี"
+                  >
+                    {darkMode ? '☀️' : '🌙'}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => setShowSettings(!showSettings)}
+                  className="p-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300 dark:hover:bg-slate-700 transition text-sm"
+                  title="ตั้งค่า GitHub"
+                >
+                  ⚙️
+                </button>
+
+                <button
+                  onClick={openAddModal}
+                  className={`${accentBg} text-white px-4 py-2 rounded-lg text-sm font-medium shadow-md transition flex items-center gap-1.5`}
+                >
+                  <span>+ เพิ่มเรื่อง</span>
                 </button>
               </div>
-            </div>
-          )}
+            </header>
 
-          {/* --- Navigation Tabs & Filter Bar --- */}
-          <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex gap-2">
-              <button
-                onClick={() => setActiveTab('active')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${activeTab === 'active' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'}`}
-              >
-                กำลังติดตาม ({activeCount})
-              </button>
-              <button
-                onClick={() => setActiveTab('completed')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${activeTab === 'completed' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'}`}
-              >
-                อ่านจบแล้ว ({completedCount})
-              </button>
-            </div>
+            {/* --- Error Alert --- */}
+            {errorMessage && (
+              <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm flex justify-between items-center">
+                <span>⚠️ {errorMessage}</span>
+                <button onClick={fetchDataFromGitHub} className="underline font-medium">ลองใหม่</button>
+              </div>
+            )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              {activeTab === 'active' && (
-                <select
-                  value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500"
+            {/* --- GitHub Settings Panel --- */}
+            {showSettings && (
+              <div className="mt-6 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                <h2 className="text-base font-bold mb-1">เชื่อมต่อฐานข้อมูล GitHub ส่วนตัว</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">ข้อมูลทั้งหมดจะถูกเก็บในเบราว์เซอร์เครื่องนี้และซิงค์ตรงไปยัง Repository ของคุณ</p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">GitHub Username</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น somchai-dev"
+                      value={config.owner}
+                      onChange={e => setConfig({ ...config, owner: e.target.value.trim() })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Repository Name</label>
+                    <input
+                      type="text"
+                      placeholder="komalog"
+                      value={config.repo}
+                      onChange={e => setConfig({ ...config, repo: e.target.value.trim() })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Personal Access Token</label>
+                    <input
+                      type="password"
+                      placeholder="github_pat_..."
+                      value={config.token}
+                      onChange={e => setConfig({ ...config, token: e.target.value.trim() })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    onClick={() => {
+                      localStorage.setItem('komalog_config', JSON.stringify(config));
+                      setShowSettings(false);
+                      fetchDataFromGitHub();
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+                  >
+                    บันทึกและเชื่อมต่อ
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* --- Navigation Tabs & Filter Bar --- */}
+            <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setActiveTab('active')}
+                  className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    activeTab === 'active'
+                      ? `${isDarkWorldMode ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white'} shadow-sm`
+                      : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'
+                  }`}
                 >
-                  <option value="all">สถานะ: ทั้งหมด</option>
-                  <option value="reading">📖 กำลังอ่าน</option>
-                  <option value="on_hold">⏸️ ดองไว้</option>
-                </select>
-              )}
-
-              <input
-                type="text"
-                placeholder="ค้นหาชื่อเรื่อง..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500 w-full sm:w-56"
-              />
-            </div>
-          </div>
-
-          {/* --- Content Area --- */}
-          {filteredItems.length === 0 ? (
-            <div className="mt-16 text-center py-12 px-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">
-              <p className="text-slate-500 dark:text-slate-400 text-base">ยังไม่มีรายการการ์ตูนในหมวดนี้</p>
-              {activeTab === 'active' && (
-                <button onClick={openAddModal} className="mt-3 text-indigo-500 hover:underline text-sm font-medium">
-                  + กดเพิ่มเรื่องแรกของคุณเลย
+                  กำลังติดตาม ({activeCount})
                 </button>
-              )}
+                <button
+                  onClick={() => setActiveTab('completed')}
+                  className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    activeTab === 'completed'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-slate-200/70 dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-300/70'
+                  }`}
+                >
+                  อ่านจบแล้ว ({completedCount})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTab === 'active' && (
+                  <select
+                    value={statusFilter}
+                    onChange={e => setStatusFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500"
+                  >
+                    <option value="all">สถานะ: ทั้งหมด</option>
+                    <option value="reading">📖 กำลังอ่าน</option>
+                    <option value="on_hold">⏸️ ดองไว้</option>
+                  </select>
+                )}
+
+                <input
+                  type="text"
+                  placeholder={isDarkWorldMode ? 'ค้นหาใน Dark World...' : 'ค้นหาชื่อเรื่อง...'}
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500 w-full sm:w-56"
+                />
+              </div>
             </div>
-          ) : viewMode === 'grid' ? (
-            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-              {filteredItems.map(item => {
-                const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
-                return (
-                  <div key={item.id} className="group bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col shadow-sm hover:shadow-md transition">
-                    <a
-                      href={item.url || '#'}
-                      target={item.url ? '_blank' : '_self'}
-                      rel="noopener noreferrer"
-                      onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
-                      className="relative aspect-[3/4] w-full overflow-hidden block bg-slate-800"
-                    >
-                      {coverUrl ? (
-                        <img src={coverUrl} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
-                      ) : (
-                        <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title)} flex items-center justify-center p-4 text-center`}>
-                          <span className="text-white/90 font-bold text-lg line-clamp-3">{item.title}</span>
+
+            {/* --- Content Area --- */}
+            {filteredItems.length === 0 ? (
+              <div className={`mt-16 text-center py-12 px-4 rounded-2xl border border-dashed ${isDarkWorldMode ? 'border-rose-900/50' : 'border-slate-300 dark:border-slate-800'}`}>
+                <p className="text-slate-500 dark:text-slate-400 text-base">
+                  {isDarkWorldMode ? 'ยังไม่มีรายการในโหมด Dark World' : 'ยังไม่มีรายการการ์ตูนในหมวดนี้'}
+                </p>
+                {activeTab === 'active' && (
+                  <button onClick={openAddModal} className={`mt-3 ${accentText} hover:underline text-sm font-medium`}>
+                    + กดเพิ่มเรื่องแรกเลย
+                  </button>
+                )}
+              </div>
+            ) : viewMode === 'grid' ? (
+              <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                {filteredItems.map(item => {
+                  const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                  return (
+                    <div key={item.id} className={`group bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden flex flex-col shadow-sm hover:shadow-md transition ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
+                      <a
+                        href={item.url || '#'}
+                        target={item.url ? '_blank' : '_self'}
+                        rel="noopener noreferrer"
+                        onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                        className="relative aspect-[3/4] w-full overflow-hidden block bg-slate-800"
+                      >
+                        {coverUrl ? (
+                          <img src={coverUrl} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                        ) : (
+                          <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title, isDarkWorldMode)} flex items-center justify-center p-4 text-center`}>
+                            <span className="text-white/90 font-bold text-lg line-clamp-3">{item.title}</span>
+                          </div>
+                        )}
+                        <span className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-semibold backdrop-blur-md ${
+                          item.status === 'reading' ? (isDarkWorldMode ? 'bg-rose-600/90 text-white' : 'bg-indigo-600/85 text-white') :
+                          item.status === 'on_hold' ? 'bg-amber-500/90 text-slate-950' :
+                          'bg-emerald-600/85 text-white'
+                        }`}>
+                          {item.status === 'reading' ? 'กำลังอ่าน' : item.status === 'on_hold' ? 'ดอง' : 'อ่านจบ'}
+                        </span>
+                      </a>
+
+                      <div className="p-3 flex-1 flex flex-col justify-between">
+                        <div>
+                          <a
+                            href={item.url || '#'}
+                            target={item.url ? '_blank' : '_self'}
+                            rel="noopener noreferrer"
+                            onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                            className={`font-bold text-sm line-clamp-2 transition leading-snug ${isDarkWorldMode ? 'hover:text-rose-400' : 'hover:text-indigo-500'}`}
+                            title={item.title}
+                          >
+                            {item.title}
+                          </a>
                         </div>
-                      )}
-                      <span className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-semibold backdrop-blur-md ${
-                        item.status === 'reading' ? 'bg-indigo-600/85 text-white' :
-                        item.status === 'on_hold' ? 'bg-amber-500/90 text-slate-950' :
-                        'bg-emerald-600/85 text-white'
-                      }`}>
-                        {item.status === 'reading' ? 'กำลังอ่าน' : item.status === 'on_hold' ? 'ดอง' : 'อ่านจบ'}
-                      </span>
-                    </a>
 
-                    <div className="p-3 flex-1 flex flex-col justify-between">
-                      <div>
+                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-xs text-slate-500 dark:text-slate-400">ตอนที่</span>
+                            {editingChapterId === item.id ? (
+                              <input
+                                type="number"
+                                step="any"
+                                autoFocus
+                                value={tempChapterVal}
+                                onChange={e => setTempChapterVal(e.target.value)}
+                                onBlur={() => handleSaveInlineChapter(item.id)}
+                                onKeyDown={e => e.key === 'Enter' && handleSaveInlineChapter(item.id)}
+                                className="w-20 px-1.5 py-0.5 text-right text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
+                              />
+                            ) : (
+                              <button
+                                onClick={() => { setEditingChapterId(item.id); setTempChapterVal(item.currentChapter.toString()); }}
+                                className={`text-base font-bold ${accentText} hover:underline`}
+                                title="คลิกเพื่อพิมพ์เลขตอน"
+                              >
+                                {item.currentChapter}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1 mb-2">
+                            {[1, 2, 3].map(num => (
+                              <button
+                                key={num}
+                                onClick={() => handleIncrement(item.id, num)}
+                                className={`py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold transition ${
+                                  isDarkWorldMode ? 'hover:bg-rose-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+                                }`}
+                              >
+                                +{num}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1 pt-1">
+                            <select
+                              value={item.status}
+                              onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                              className="text-[11px] bg-transparent text-slate-500 dark:text-slate-400 outline-none cursor-pointer hover:text-slate-800 dark:hover:text-slate-200"
+                            >
+                              <option value="reading" className="dark:bg-slate-900">📖 กำลังอ่าน</option>
+                              <option value="on_hold" className="dark:bg-slate-900">⏸️ ดอง</option>
+                              <option value="completed" className="dark:bg-slate-900">✅ อ่านจบ</option>
+                            </select>
+
+                            <div className="flex items-center gap-1.5">
+                              <button onClick={() => openEditModal(item)} className="text-xs text-slate-400 hover:text-indigo-500" title="แก้ไขข้อมูล">✏️</button>
+                              <button onClick={() => handleDelete(item.id, item.title)} className="text-xs text-slate-400 hover:text-rose-500" title="ลบเรื่องนี้">🗑️</button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-6 flex flex-col gap-2.5">
+                {filteredItems.map(item => {
+                  const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                  return (
+                    <div key={item.id} className={`bg-white dark:bg-slate-900 p-3 rounded-xl border flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shadow-sm ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <a
                           href={item.url || '#'}
                           target={item.url ? '_blank' : '_self'}
                           rel="noopener noreferrer"
                           onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
-                          className="font-bold text-sm line-clamp-2 hover:text-indigo-500 transition leading-snug"
-                          title={item.title}
+                          className="w-11 h-14 rounded-lg overflow-hidden shrink-0 bg-slate-800 block"
                         >
-                          {item.title}
+                          {coverUrl ? (
+                            <img src={coverUrl} alt={item.title} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title, isDarkWorldMode)} flex items-center justify-center text-white font-bold text-xs`}>
+                              {item.title.slice(0, 2)}
+                            </div>
+                          )}
                         </a>
+                        <div className="min-w-0">
+                          <a
+                            href={item.url || '#'}
+                            target={item.url ? '_blank' : '_self'}
+                            rel="noopener noreferrer"
+                            onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
+                            className={`font-bold text-sm sm:text-base transition truncate block ${isDarkWorldMode ? 'hover:text-rose-400' : 'hover:text-indigo-500'}`}
+                          >
+                            {item.title}
+                          </a>
+                          <div className="flex items-center gap-2 mt-1">
+                            <select
+                              value={item.status}
+                              onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                              className={`text-xs px-2 py-0.5 rounded-md font-medium outline-none cursor-pointer ${
+                                item.status === 'reading' ? (isDarkWorldMode ? 'bg-rose-500/10 text-rose-400' : 'bg-indigo-500/10 text-indigo-500') :
+                                item.status === 'on_hold' ? 'bg-amber-500/10 text-amber-500' :
+                                'bg-emerald-500/10 text-emerald-500'
+                              }`}
+                            >
+                              <option value="reading" className="dark:bg-slate-900">กำลังอ่าน</option>
+                              <option value="on_hold" className="dark:bg-slate-900">ดอง</option>
+                              <option value="completed" className="dark:bg-slate-900">อ่านจบ</option>
+                            </select>
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs text-slate-500 dark:text-slate-400">ตอนที่</span>
+                      <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-slate-400">ตอน</span>
                           {editingChapterId === item.id ? (
                             <input
                               type="number"
@@ -617,12 +792,12 @@
                               onChange={e => setTempChapterVal(e.target.value)}
                               onBlur={() => handleSaveInlineChapter(item.id)}
                               onKeyDown={e => e.key === 'Enter' && handleSaveInlineChapter(item.id)}
-                              className="w-20 px-1.5 py-0.5 text-right text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
+                              className="w-16 px-1.5 py-1 text-center text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
                             />
                           ) : (
                             <button
                               onClick={() => { setEditingChapterId(item.id); setTempChapterVal(item.currentChapter.toString()); }}
-                              className="text-base font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                              className={`text-base font-bold ${accentText} hover:underline px-1`}
                               title="คลิกเพื่อพิมพ์เลขตอน"
                             >
                               {item.currentChapter}
@@ -630,265 +805,180 @@
                           )}
                         </div>
 
-                        <div className="grid grid-cols-3 gap-1 mb-2">
+                        <div className="flex items-center gap-1">
                           {[1, 2, 3].map(num => (
                             <button
                               key={num}
                               onClick={() => handleIncrement(item.id, num)}
-                              className="py-1 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:hover:bg-indigo-600 text-xs font-semibold transition"
+                              className={`px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold transition ${
+                                isDarkWorldMode ? 'hover:bg-rose-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+                              }`}
                             >
                               +{num}
                             </button>
                           ))}
                         </div>
 
-                        <div className="flex items-center justify-between gap-1 pt-1">
-                          <select
-                            value={item.status}
-                            onChange={(e) => handleStatusChange(item.id, e.target.value)}
-                            className="text-[11px] bg-transparent text-slate-500 dark:text-slate-400 outline-none cursor-pointer hover:text-slate-800 dark:hover:text-slate-200"
-                          >
-                            <option value="reading" className="dark:bg-slate-900">📖 กำลังอ่าน</option>
-                            <option value="on_hold" className="dark:bg-slate-900">⏸️ ดอง</option>
-                            <option value="completed" className="dark:bg-slate-900">✅ อ่านจบ</option>
-                          </select>
-
-                          <div className="flex items-center gap-1.5">
-                            <button onClick={() => openEditModal(item)} className="text-xs text-slate-400 hover:text-indigo-500" title="แก้ไขข้อมูล">✏️</button>
-                            <button onClick={() => handleDelete(item.id, item.title)} className="text-xs text-slate-400 hover:text-rose-500" title="ลบเรื่องนี้">🗑️</button>
-                          </div>
+                        <div className="flex items-center gap-1.5 pl-1">
+                          <button onClick={() => openEditModal(item)} className="p-1.5 text-slate-400 hover:text-indigo-500" title="แก้ไข">✏️</button>
+                          <button onClick={() => handleDelete(item.id, item.title)} className="p-1.5 text-slate-400 hover:text-rose-500" title="ลบ">🗑️</button>
                         </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="mt-6 flex flex-col gap-2.5">
-              {filteredItems.map(item => {
-                const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
-                return (
-                  <div key={item.id} className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shadow-sm">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <a
-                        href={item.url || '#'}
-                        target={item.url ? '_blank' : '_self'}
-                        rel="noopener noreferrer"
-                        onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
-                        className="w-11 h-14 rounded-lg overflow-hidden shrink-0 bg-slate-800 block"
-                      >
-                        {coverUrl ? (
-                          <img src={coverUrl} alt={item.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <div className={`w-full h-full bg-gradient-to-br ${getGradientFromTitle(item.title)} flex items-center justify-center text-white font-bold text-xs`}>
-                            {item.title.slice(0, 2)}
-                          </div>
-                        )}
-                      </a>
-                      <div className="min-w-0">
-                        <a
-                          href={item.url || '#'}
-                          target={item.url ? '_blank' : '_self'}
-                          rel="noopener noreferrer"
-                          onClick={(e) => { if (!item.url) { e.preventDefault(); openEditModal(item); } }}
-                          className="font-bold text-sm sm:text-base hover:text-indigo-500 transition truncate block"
-                        >
-                          {item.title}
-                        </a>
-                        <div className="flex items-center gap-2 mt-1">
-                          <select
-                            value={item.status}
-                            onChange={(e) => handleStatusChange(item.id, e.target.value)}
-                            className={`text-xs px-2 py-0.5 rounded-md font-medium outline-none cursor-pointer ${
-                              item.status === 'reading' ? 'bg-indigo-500/10 text-indigo-500' :
-                              item.status === 'on_hold' ? 'bg-amber-500/10 text-amber-500' :
-                              'bg-emerald-500/10 text-emerald-500'
-                            }`}
-                          >
-                            <option value="reading" className="dark:bg-slate-900">กำลังอ่าน</option>
-                            <option value="on_hold" className="dark:bg-slate-900">ดอง</option>
-                            <option value="completed" className="dark:bg-slate-900">อ่านจบ</option>
-                          </select>
-                        </div>
-                      </div>
-                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-                    <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs text-slate-400">ตอน</span>
-                        {editingChapterId === item.id ? (
-                          <input
-                            type="number"
-                            step="any"
-                            autoFocus
-                            value={tempChapterVal}
-                            onChange={e => setTempChapterVal(e.target.value)}
-                            onBlur={() => handleSaveInlineChapter(item.id)}
-                            onKeyDown={e => e.key === 'Enter' && handleSaveInlineChapter(item.id)}
-                            className="w-16 px-1.5 py-1 text-center text-sm font-bold rounded bg-slate-100 dark:bg-slate-800 border border-indigo-500 outline-none"
-                          />
-                        ) : (
-                          <button
-                            onClick={() => { setEditingChapterId(item.id); setTempChapterVal(item.currentChapter.toString()); }}
-                            className="text-base font-bold text-indigo-600 dark:text-indigo-400 hover:underline px-1"
-                            title="คลิกเพื่อพิมพ์เลขตอน"
-                          >
-                            {item.currentChapter}
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        {[1, 2, 3].map(num => (
-                          <button
-                            key={num}
-                            onClick={() => handleIncrement(item.id, num)}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:hover:bg-indigo-600 text-xs font-semibold transition"
-                          >
-                            +{num}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 pl-1">
-                        <button onClick={() => openEditModal(item)} className="p-1.5 text-slate-400 hover:text-indigo-500" title="แก้ไข">✏️</button>
-                        <button onClick={() => handleDelete(item.id, item.title)} className="p-1.5 text-slate-400 hover:text-rose-500" title="ลบ">🗑️</button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* ================= MODAL เพิ่ม / แก้ไขการ์ตูน ================= */}
-          {isModalOpen && (
-            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90vh] overflow-y-auto">
-                <h2 className="text-lg font-bold mb-4">{editingItem ? 'แก้ไขข้อมูลการ์ตูน' : 'เพิ่มการ์ตูนเรื่องใหม่'}</h2>
-                <form onSubmit={handleFormSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">ชื่อเรื่อง *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="เช่น Solo Leveling"
-                      value={formData.title}
-                      onChange={e => setFormData({ ...formData, title: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium mb-1">ลิงก์สำหรับอ่าน (URL)</label>
-                    <input
-                      type="text"
-                      placeholder="https://..."
-                      value={formData.url}
-                      onChange={e => setFormData({ ...formData, url: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
+            {/* ================= MODAL เพิ่ม / แก้ไขการ์ตูน ================= */}
+            {isModalOpen && (
+              <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90vh] overflow-y-auto">
+                  <h2 className="text-lg font-bold mb-4">{editingItem ? 'แก้ไขข้อมูลการ์ตูน' : 'เพิ่มการ์ตูนเรื่องใหม่'}</h2>
+                  <form onSubmit={handleFormSubmit} className="space-y-4">
                     <div>
-                      <label className="block text-xs font-medium mb-1">อ่านถึงตอนที่</label>
+                      <label className="block text-xs font-medium mb-1">ชื่อเรื่อง *</label>
                       <input
-                        type="number"
-                        step="any"
+                        type="text"
                         required
-                        value={formData.chapter}
-                        onChange={e => setFormData({ ...formData, chapter: e.target.value })}
+                        placeholder="เช่น Solo Leveling"
+                        value={formData.title}
+                        onChange={e => setFormData({ ...formData, title: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
                       />
                     </div>
+
                     <div>
-                      <label className="block text-xs font-medium mb-1">สถานะ</label>
-                      <select
-                        value={formData.status}
-                        onChange={e => setFormData({ ...formData, status: e.target.value })}
+                      <label className="block text-xs font-medium mb-1">ลิงก์สำหรับอ่าน (URL)</label>
+                      <input
+                        type="text"
+                        placeholder="https://..."
+                        value={formData.url}
+                        onChange={e => setFormData({ ...formData, url: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">อ่านถึงตอนที่</label>
+                        <input
+                          type="number"
+                          step="any"
+                          required
+                          value={formData.chapter}
+                          onChange={e => setFormData({ ...formData, chapter: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">สถานะ</label>
+                        <select
+                          value={formData.status}
+                          onChange={e => setFormData({ ...formData, status: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm outline-none focus:border-indigo-500"
+                        >
+                          <option value="reading">กำลังอ่าน</option>
+                          <option value="on_hold">ดอง</option>
+                          <option value="completed">อ่านจบแล้ว</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* --- สวิตช์กำหนดหมวดหมู่ Dark World --- */}
+                    <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
+                      formData.isDarkWorld
+                        ? 'bg-rose-500/10 border-rose-500/50 text-rose-400'
+                        : 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}>
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-lg">🔞</span>
+                        <div>
+                          <div className="text-xs font-bold">จัดอยู่ในโหมด Dark World</div>
+                          <div className="text-[11px] opacity-80">ซ่อนจากหน้าปกติ แสดงเฉพาะตอนเปิดโหมดลับ</div>
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={formData.isDarkWorld}
+                        onChange={e => setFormData({ ...formData, isDarkWorld: e.target.checked })}
+                        className="w-4 h-4 accent-rose-600 rounded cursor-pointer"
+                      />
+                    </label>
+
+                    {/* --- โซนวางรูปภาพ (Ctrl+V) / ลากวาง / เลือกไฟล์ --- */}
+                    <div>
+                      <label className="block text-xs font-medium mb-1">รูปหน้าปก (คัดลอกรูปแล้วกด Ctrl+V วางได้เลย)</label>
+                      <div
+                        onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                        onDragLeave={() => setIsDragging(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDragging(false);
+                          const file = e.dataTransfer.files[0];
+                          if (file) applyImageFile(file);
+                        }}
+                        className={`relative rounded-xl border-2 border-dashed p-4 text-center transition ${
+                          isDragging
+                            ? 'border-indigo-500 bg-indigo-500/10'
+                            : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-indigo-400'
+                        }`}
                       >
-                        <option value="reading">กำลังอ่าน</option>
-                        <option value="on_hold">ดอง</option>
-                        <option value="completed">อ่านจบแล้ว</option>
-                      </select>
+                        {formData.coverPreview ? (
+                          <div className="relative inline-block">
+                            <img src={formData.coverPreview} alt="Preview" className="h-36 rounded-lg object-cover mx-auto shadow-md" />
+                            <button
+                              type="button"
+                              onClick={() => setFormData({ ...formData, coverFile: null, coverPreview: '' })}
+                              className="mt-2 text-xs text-rose-500 hover:underline font-medium block mx-auto"
+                            >
+                              ลบรูปปกนี้
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="py-2">
+                            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                              กด <kbd className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[11px]">Ctrl + V</kbd> เพื่อวางรูปที่คัดลอกมา
+                            </p>
+                            <p className="text-[11px] text-slate-400 mt-1">หรือลากไฟล์มาวาง / เลือกจากเครื่อง</p>
+                            <label className="mt-2.5 inline-block cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition">
+                              เลือกไฟล์รูปภาพ
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={e => {
+                                  const file = e.target.files[0];
+                                  if (file) applyImageFile(file);
+                                }}
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {/* --- โซนวางรูปภาพ (Ctrl+V) / ลากวาง / เลือกไฟล์ --- */}
-                  <div>
-                    <label className="block text-xs font-medium mb-1">รูปหน้าปก (คัดลอกรูปแล้วกด Ctrl+V วางได้เลย)</label>
-                    <div
-                      onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-                      onDragLeave={() => setIsDragging(false)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setIsDragging(false);
-                        const file = e.dataTransfer.files[0];
-                        if (file) applyImageFile(file);
-                      }}
-                      className={`relative rounded-xl border-2 border-dashed p-4 text-center transition ${
-                        isDragging
-                          ? 'border-indigo-500 bg-indigo-500/10'
-                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-indigo-400'
-                      }`}
-                    >
-                      {formData.coverPreview ? (
-                        <div className="relative inline-block">
-                          <img src={formData.coverPreview} alt="Preview" className="h-36 rounded-lg object-cover mx-auto shadow-md" />
-                          <button
-                            type="button"
-                            onClick={() => setFormData({ ...formData, coverFile: null, coverPreview: '' })}
-                            className="mt-2 text-xs text-rose-500 hover:underline font-medium block mx-auto"
-                          >
-                            ลบรูปปกนี้
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="py-2">
-                          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                            กด <kbd className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[11px]">Ctrl + V</kbd> เพื่อวางรูปที่คัดลอกมา
-                          </p>
-                          <p className="text-[11px] text-slate-400 mt-1">หรือลากไฟล์มาวาง / เลือกจากเครื่อง</p>
-                          <label className="mt-2.5 inline-block cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition">
-                            เลือกไฟล์รูปภาพ
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={e => {
-                                const file = e.target.files[0];
-                                if (file) applyImageFile(file);
-                              }}
-                            />
-                          </label>
-                        </div>
-                      )}
+                    <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setIsModalOpen(false)}
+                        className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSavingModal}
+                        className={`px-5 py-2 rounded-xl text-sm font-semibold ${accentBg} text-white disabled:opacity-50`}
+                      >
+                        {isSavingModal ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
+                      </button>
                     </div>
-                  </div>
-
-                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => setIsModalOpen(false)}
-                      className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      ยกเลิก
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingModal}
-                      className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
-                    >
-                      {isSavingModal ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
-                    </button>
-                  </div>
-                </form>
+                  </form>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       );
     }
