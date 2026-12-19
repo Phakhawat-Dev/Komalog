@@ -38,15 +38,44 @@
   <script type="text/babel">
     const { useState, useEffect, useRef } = React;
 
-    // --- Component: โลโก้ KomaLog (เปลี่ยนดีไซน์ตามโหมดอัตโนมัติ) ---
+    // --- Helper: คำนวณเวลาอัปเดตล่าสุด (Relative Time) พร้อมระดับสีแจ้งเตือน ---
+    const formatRelativeTime = (timestamp) => {
+      if (!timestamp) return { text: 'ไม่ทราบเวลา', level: 'normal', fullDate: '' };
+      const diffMs = Date.now() - timestamp;
+      const diffMins = Math.floor(diffMs / 60000);
+      const diffHours = Math.floor(diffMs / 3600000);
+      const diffDays = Math.floor(diffMs / 86400000);
+      const diffMonths = Math.floor(diffDays / 30);
+      const diffYears = Math.floor(diffDays / 365);
+
+      const fullDate = new Date(timestamp).toLocaleString('th-TH', {
+        year: 'numeric', month: 'short', day: 'numeric',
+        hour: '2-digit', minute: '2-digit'
+      });
+
+      let text = '';
+      if (diffMins < 1) text = 'เมื่อกี้';
+      else if (diffMins < 60) text = `${diffMins} นาทีที่แล้ว`;
+      else if (diffHours < 24) text = `${diffHours} ชม. ที่แล้ว`;
+      else if (diffDays < 30) text = `${diffDays} วันที่แล้ว`;
+      else if (diffMonths < 12) text = `${diffMonths} เดือนที่แล้ว`;
+      else text = `${diffYears} ปีที่แล้ว`;
+
+      // แจ้งเตือนสีตามระยะเวลาที่ไม่ได้อัปเดต (ช่วยเช็กเรื่องโดน LC หรือหยุดอัป)
+      let level = 'normal';
+      if (diffDays >= 60) level = 'danger';     // 2 เดือนขึ้นไป -> สีแดง
+      else if (diffDays >= 30) level = 'warn';  // 1-2 เดือน -> สีส้ม
+
+      return { text, level, fullDate };
+    };
+
+    // --- Component: โลโก้ KomaLog ---
     const BrandLogo = ({ isDarkWorld }) => {
       if (isDarkWorld) {
         return (
           <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-rose-600 via-rose-700 to-purple-950 flex items-center justify-center shadow-lg shadow-rose-600/30 border border-rose-500/30 shrink-0">
             <svg viewBox="0 0 40 40" className="w-7 h-7" fill="none" xmlns="http://www.w3.org/2000/svg">
-              {/* กรอบช่องมังงะเฉียง */}
               <rect x="4" y="4" width="32" height="32" rx="7" stroke="white" strokeOpacity="0.25" strokeWidth="1.5" />
-              {/* สัญลักษณ์หน้ากาก / ดวงตา Dark World */}
               <path d="M8 19C11.5 14 15.5 13 20 13C24.5 13 28.5 14 32 19C28.5 24 24.5 25 20 25C15.5 25 11.5 24 8 19Z" fill="white" fillOpacity="0.15" stroke="white" strokeWidth="2" strokeLinejoin="round"/>
               <circle cx="20" cy="19" r="3.5" fill="white" />
               <path d="M14 29L20 26L26 29" stroke="white" strokeOpacity="0.7" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
@@ -58,22 +87,17 @@
       return (
         <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-700 flex items-center justify-center shadow-lg shadow-indigo-500/30 border border-white/15 shrink-0">
           <svg viewBox="0 0 40 40" className="w-7 h-7" fill="none" xmlns="http://www.w3.org/2000/svg">
-            {/* ช่องมังงะ (Koma Panel) ด้านหลัง */}
             <path d="M7 9C7 7.89543 7.89543 7 9 7H31C32.1046 7 33 7.89543 33 9V17L7 22V9Z" fill="white" fillOpacity="0.22" />
-            {/* ตัวอักษร K ผสานเส้นที่คั่นหนังสือ */}
             <path d="M12 10H16.5V18.5L24.5 10H30L20.5 20L30.5 30H24.8L16.5 21.3V30H12V10Z" fill="white" />
-            {/* จุดประกายมุมช่อง */}
             <circle cx="29" cy="11" r="1.5" fill="#c7d2fe" />
           </svg>
         </div>
       );
     };
 
-    // --- Helper: Encode/Decode UTF-8 Base64 สำหรับ GitHub API ---
     const encodeBase64 = (str) => btoa(unescape(encodeURIComponent(str)));
     const decodeBase64 = (str) => decodeURIComponent(escape(atob(str)));
 
-    // --- Helper: ย่อขนาดรูปภาพก่อนอัปโหลดขึ้น GitHub ---
     const compressImage = (file, maxWidth = 450) => {
       return new Promise((resolve) => {
         const reader = new FileReader();
@@ -95,11 +119,8 @@
       });
     };
 
-    // --- Helper: สร้างสีปกอัตโนมัติกรณีไม่อัปโหลดรูป ---
     const getGradientFromTitle = (title, isDarkWorld = false) => {
-      if (isDarkWorld) {
-        return 'from-rose-900 via-purple-950 to-slate-950';
-      }
+      if (isDarkWorld) return 'from-rose-900 via-purple-950 to-slate-950';
       const gradients = [
         'from-indigo-600 to-purple-700',
         'from-emerald-600 to-teal-800',
@@ -114,21 +135,18 @@
     };
 
     function App() {
-      // --- Config State ---
       const [config, setConfig] = useState(() => {
         const saved = localStorage.getItem('komalog_config');
         return saved ? JSON.parse(saved) : { owner: '', repo: 'komalog', token: '' };
       });
       const [showSettings, setShowSettings] = useState(!config.token || !config.owner);
 
-      // --- Data & Sync State ---
       const [items, setItems] = useState([]);
       const [fileSha, setFileSha] = useState(null);
       const [syncStatus, setSyncStatus] = useState('idle');
       const [errorMessage, setErrorMessage] = useState('');
       const [coverCache, setCoverCache] = useState({});
 
-      // --- UI, Theme & Dark World State ---
       const [darkMode, setDarkMode] = useState(() => localStorage.getItem('komalog_theme') !== 'light');
       const [viewMode, setViewMode] = useState(() => localStorage.getItem('komalog_view') || 'grid');
       const [isDarkWorldMode, setIsDarkWorldMode] = useState(false);
@@ -136,7 +154,6 @@
       const [statusFilter, setStatusFilter] = useState('all');
       const [searchQuery, setSearchQuery] = useState('');
 
-      // --- Modal State ---
       const [isModalOpen, setIsModalOpen] = useState(false);
       const [editingItem, setEditingItem] = useState(null);
       const [formData, setFormData] = useState({
@@ -146,16 +163,16 @@
         status: 'reading',
         isDarkWorld: false,
         coverFile: null,
+        coverUrl: '',
         coverPreview: ''
       });
       const [isSavingModal, setIsSavingModal] = useState(false);
       const [isDragging, setIsDragging] = useState(false);
+      const [pasteMessage, setPasteMessage] = useState('');
 
-      // --- Inline Chapter Edit State ---
       const [editingChapterId, setEditingChapterId] = useState(null);
       const [tempChapterVal, setTempChapterVal] = useState('');
 
-      // อัปเดต Theme, ชื่อแท็บ และ Favicon ตามโหมด
       useEffect(() => {
         document.documentElement.classList.toggle('dark', darkMode || isDarkWorldMode);
         localStorage.setItem('komalog_theme', darkMode ? 'dark' : 'light');
@@ -188,6 +205,7 @@
         });
       }, [items, isDarkWorldMode]);
 
+      // --- ดักจับการกด Ctrl+V บนคอมพิวเตอร์ ---
       useEffect(() => {
         if (!isModalOpen) return;
 
@@ -213,11 +231,48 @@
 
       const applyImageFile = (file) => {
         if (!file || !file.type.startsWith('image/')) return;
+        setPasteMessage('');
         setFormData(prev => ({
           ...prev,
           coverFile: file,
+          coverUrl: '',
           coverPreview: URL.createObjectURL(file)
         }));
+      };
+
+      // --- ปุ่มวางรูปจาก Clipboard สำหรับมือถือ & คอม ---
+      const handlePasteFromClipboardButton = async () => {
+        setPasteMessage('');
+        if (!navigator.clipboard || !navigator.clipboard.read) {
+          setPasteMessage('เบราว์เซอร์นี้ไม่รองรับการอ่านรูปอัตโนมัติ แนะนำให้คัดลอกลิงก์รูปภาพมาวางด้านล่างแทนครับ');
+          return;
+        }
+        try {
+          const clipboardContents = await navigator.clipboard.read();
+          for (const item of clipboardContents) {
+            const imageType = item.types.find(type => type.startsWith('image/'));
+            if (imageType) {
+              const blob = await item.getType(imageType);
+              const file = new File([blob], `pasted-${Date.now()}.png`, { type: imageType });
+              applyImageFile(file);
+              return;
+            }
+          }
+          // ถ้าใน Clipboard เป็นข้อความ URL รูปภาพ
+          for (const item of clipboardContents) {
+            if (item.types.includes('text/plain')) {
+              const textBlob = await item.getType('text/plain');
+              const text = (await textBlob.text()).trim();
+              if (/^https?:\/\//i.test(text)) {
+                setFormData(prev => ({ ...prev, coverFile: null, coverUrl: text, coverPreview: text }));
+                return;
+              }
+            }
+          }
+          setPasteMessage('ไม่พบรูปภาพหรือลิงก์รูปภาพใน Clipboard');
+        } catch (err) {
+          setPasteMessage('ไม่สามารถเข้าถึง Clipboard ได้ (กรุณากด "อนุญาต" หรือใช้ช่องวางลิงก์รูปด้านล่างแทน)');
+        }
       };
 
       const fetchDataFromGitHub = async () => {
@@ -366,12 +421,19 @@
 
         try {
           let coverPath = editingItem ? editingItem.coverPath : null;
+          let coverUrl = editingItem ? (editingItem.coverUrl || '') : '';
+
           if (formData.coverFile) {
             const compressedBase64 = await compressImage(formData.coverFile);
             const fileName = `${Date.now()}.webp`;
             coverPath = await uploadCoverToGitHub(compressedBase64, fileName);
+            coverUrl = '';
+          } else if (formData.coverUrl.trim()) {
+            coverUrl = formData.coverUrl.trim();
+            coverPath = null;
           } else if (!formData.coverPreview) {
             coverPath = null;
+            coverUrl = '';
           }
 
           let formattedUrl = formData.url.trim();
@@ -389,6 +451,7 @@
               status: formData.status,
               isDarkWorld: Boolean(formData.isDarkWorld),
               coverPath,
+              coverUrl,
               updatedAt: Date.now()
             } : item);
           } else {
@@ -400,6 +463,7 @@
               status: formData.status,
               isDarkWorld: Boolean(formData.isDarkWorld),
               coverPath,
+              coverUrl,
               updatedAt: Date.now()
             };
             updated = [newItem, ...items];
@@ -417,6 +481,7 @@
 
       const openAddModal = () => {
         setEditingItem(null);
+        setPasteMessage('');
         setFormData({
           title: '',
           url: '',
@@ -424,6 +489,7 @@
           status: 'reading',
           isDarkWorld: isDarkWorldMode,
           coverFile: null,
+          coverUrl: '',
           coverPreview: ''
         });
         setIsModalOpen(true);
@@ -431,6 +497,8 @@
 
       const openEditModal = (item) => {
         setEditingItem(item);
+        setPasteMessage('');
+        const existingCover = item.coverUrl || (item.coverPath ? coverCache[item.coverPath] : '');
         setFormData({
           title: item.title,
           url: item.url || '',
@@ -438,7 +506,8 @@
           status: item.status,
           isDarkWorld: Boolean(item.isDarkWorld),
           coverFile: null,
-          coverPreview: item.coverPath ? coverCache[item.coverPath] : ''
+          coverUrl: item.coverUrl || '',
+          coverPreview: existingCover || ''
         });
         setIsModalOpen(true);
       };
@@ -461,10 +530,13 @@
       const accentBg = isDarkWorldMode ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700';
       const accentText = isDarkWorldMode ? 'text-rose-500 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400';
 
+      // Helper ดึงรูปปก (รองรับทั้งไฟล์ GitHub และ Image URL)
+      const getItemCover = (item) => item.coverUrl || (item.coverPath ? coverCache[item.coverPath] : null);
+
       return (
         <div className={`min-h-screen transition-colors duration-300 ${isDarkWorldMode ? 'bg-zinc-950 text-zinc-100' : ''}`}>
           <div className="max-w-6xl mx-auto px-4 py-6 pb-24">
-            {/* --- Top Navbar พร้อมโลโก้ใหม่ --- */}
+            {/* --- Top Navbar --- */}
             <header className={`flex flex-wrap items-center justify-between gap-4 pb-6 border-b ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
               <div className="flex items-center gap-3.5">
                 <BrandLogo isDarkWorld={isDarkWorldMode} />
@@ -486,7 +558,6 @@
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* ปุ่มเปิด/ปิด โหมด Dark World */}
                 <button
                   onClick={() => setIsDarkWorldMode(!isDarkWorldMode)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 border ${
@@ -494,7 +565,6 @@
                       ? 'bg-rose-600 text-white border-rose-500 shadow-md shadow-rose-600/25'
                       : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-transparent hover:border-rose-500/40 hover:text-rose-500'
                   }`}
-                  title="สลับเข้า/ออก โหมด Dark World"
                 >
                   <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
@@ -503,7 +573,6 @@
                   <span>{isDarkWorldMode ? 'Dark World: เปิด' : 'Dark World'}</span>
                 </button>
 
-                {/* สลับโหมด Grid / List */}
                 <div className="flex bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-lg">
                   <button
                     onClick={() => setViewMode('grid')}
@@ -519,7 +588,6 @@
                   </button>
                 </div>
 
-                {/* สลับ Dark / Light Mode */}
                 {!isDarkWorldMode && (
                   <button
                     onClick={() => setDarkMode(!darkMode)}
@@ -547,7 +615,6 @@
               </div>
             </header>
 
-            {/* --- Error Alert --- */}
             {errorMessage && (
               <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm flex justify-between items-center">
                 <span>⚠️ {errorMessage}</span>
@@ -555,7 +622,6 @@
               </div>
             )}
 
-            {/* --- GitHub Settings Panel --- */}
             {showSettings && (
               <div className="mt-6 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
                 <h2 className="text-base font-bold mb-1">เชื่อมต่อฐานข้อมูล GitHub ส่วนตัว</h2>
@@ -607,7 +673,7 @@
               </div>
             )}
 
-            {/* --- Navigation Tabs & Filter Bar --- */}
+            {/* --- Tabs & Search Bar --- */}
             <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex gap-2">
                 <button
@@ -670,7 +736,8 @@
             ) : viewMode === 'grid' ? (
               <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 {filteredItems.map(item => {
-                  const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                  const coverUrl = getItemCover(item);
+                  const relTime = formatRelativeTime(item.updatedAt);
                   return (
                     <div key={item.id} className={`group bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden flex flex-col shadow-sm hover:shadow-md transition ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
                       <a
@@ -708,9 +775,21 @@
                           >
                             {item.title}
                           </a>
+                          {/* ป้ายเวลาอัปเดตล่าสุด */}
+                          <div
+                            className={`mt-1.5 text-[11px] flex items-center gap-1 ${
+                              relTime.level === 'danger' ? 'text-rose-500 font-semibold' :
+                              relTime.level === 'warn' ? 'text-amber-500 font-medium' :
+                              'text-slate-400 dark:text-slate-500'
+                            }`}
+                            title={`อัปเดตเมื่อ: ${relTime.fullDate}`}
+                          >
+                            <span>{relTime.level === 'danger' ? '⚠️' : '🕒'}</span>
+                            <span>{relTime.text}</span>
+                          </div>
                         </div>
 
-                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
                           <div className="flex items-center justify-between mb-2">
                             <span className="text-xs text-slate-500 dark:text-slate-400">ตอนที่</span>
                             {editingChapterId === item.id ? (
@@ -774,7 +853,8 @@
             ) : (
               <div className="mt-6 flex flex-col gap-2.5">
                 {filteredItems.map(item => {
-                  const coverUrl = item.coverPath ? coverCache[item.coverPath] : null;
+                  const coverUrl = getItemCover(item);
+                  const relTime = formatRelativeTime(item.updatedAt);
                   return (
                     <div key={item.id} className={`bg-white dark:bg-slate-900 p-3 rounded-xl border flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shadow-sm ${isDarkWorldMode ? 'border-rose-950/60' : 'border-slate-200 dark:border-slate-800'}`}>
                       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -803,7 +883,7 @@
                           >
                             {item.title}
                           </a>
-                          <div className="flex items-center gap-2 mt-1">
+                          <div className="flex flex-wrap items-center gap-2 mt-1">
                             <select
                               value={item.status}
                               onChange={(e) => handleStatusChange(item.id, e.target.value)}
@@ -817,6 +897,19 @@
                               <option value="on_hold" className="dark:bg-slate-900">ดอง</option>
                               <option value="completed" className="dark:bg-slate-900">อ่านจบ</option>
                             </select>
+
+                            {/* ป้ายเวลาอัปเดตล่าสุดในมุมมอง List */}
+                            <span
+                              className={`text-[11px] flex items-center gap-1 ${
+                                relTime.level === 'danger' ? 'text-rose-500 font-semibold' :
+                                relTime.level === 'warn' ? 'text-amber-500 font-medium' :
+                                'text-slate-400 dark:text-slate-500'
+                              }`}
+                              title={`อัปเดตเมื่อ: ${relTime.fullDate}`}
+                            >
+                              <span>{relTime.level === 'danger' ? '⚠️' : '🕒'}</span>
+                              <span>อัปเดต {relTime.text}</span>
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -926,7 +1019,6 @@
                       </div>
                     </div>
 
-                    {/* --- สวิตช์กำหนดหมวดหมู่ Dark World --- */}
                     <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
                       formData.isDarkWorld
                         ? 'bg-rose-500/10 border-rose-500/50 text-rose-400'
@@ -950,9 +1042,9 @@
                       />
                     </label>
 
-                    {/* --- โซนวางรูปภาพ (Ctrl+V) / ลากวาง / เลือกไฟล์ --- */}
+                    {/* --- โซนรูปหน้าปก: รองรับ มือถือ (ปุ่มวาง + URL) & คอม (Ctrl+V + Drag&Drop) --- */}
                     <div>
-                      <label className="block text-xs font-medium mb-1">รูปหน้าปก (คัดลอกรูปแล้วกด Ctrl+V วางได้เลย)</label>
+                      <label className="block text-xs font-medium mb-1">รูปหน้าปก (ไม่ต้องเซฟลงเครื่องก็ได้)</label>
                       <div
                         onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
                         onDragLeave={() => setIsDragging(false)}
@@ -973,33 +1065,66 @@
                             <img src={formData.coverPreview} alt="Preview" className="h-36 rounded-lg object-cover mx-auto shadow-md" />
                             <button
                               type="button"
-                              onClick={() => setFormData({ ...formData, coverFile: null, coverPreview: '' })}
+                              onClick={() => setFormData({ ...formData, coverFile: null, coverUrl: '', coverPreview: '' })}
                               className="mt-2 text-xs text-rose-500 hover:underline font-medium block mx-auto"
                             >
                               ลบรูปปกนี้
                             </button>
                           </div>
                         ) : (
-                          <div className="py-2">
+                          <div className="py-1 space-y-2.5">
                             <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                              กด <kbd className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[11px]">Ctrl + V</kbd> เพื่อวางรูปที่คัดลอกมา
+                              คัดลอกรูปแล้วกดปุ่มด้านล่าง หรือ <kbd className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[11px]">Ctrl + V</kbd>
                             </p>
-                            <p className="text-[11px] text-slate-400 mt-1">หรือลากไฟล์มาวาง / เลือกจากเครื่อง</p>
-                            <label className="mt-2.5 inline-block cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition">
-                              เลือกไฟล์รูปภาพ
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="hidden"
-                                onChange={e => {
-                                  const file = e.target.files[0];
-                                  if (file) applyImageFile(file);
-                                }}
-                              />
-                            </label>
+
+                            <div className="flex flex-wrap justify-center gap-2">
+                              {/* ปุ่มวางรูปจาก Clipboard (เหมาะกับมือถือมาก) */}
+                              <button
+                                type="button"
+                                onClick={handlePasteFromClipboardButton}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition flex items-center gap-1 shadow-sm"
+                              >
+                                <span>📋 วางรูปจาก Clipboard</span>
+                              </button>
+
+                              {/* ปุ่มเลือกไฟล์จากเครื่อง */}
+                              <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition">
+                                เลือกไฟล์รูป
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={e => {
+                                    const file = e.target.files[0];
+                                    if (file) applyImageFile(file);
+                                  }}
+                                />
+                              </label>
+                            </div>
+
+                            {pasteMessage && (
+                              <p className="text-[11px] text-amber-500">{pasteMessage}</p>
+                            )}
                           </div>
                         )}
                       </div>
+
+                      {/* ช่องวางลิงก์รูปภาพโดยตรง (ทางเลือกเสริมบนมือถือที่เร็วที่สุด) */}
+                      <input
+                        type="url"
+                        placeholder="หรือวางลิงก์รูปภาพโดยตรง (https://...)"
+                        value={formData.coverUrl}
+                        onChange={e => {
+                          const url = e.target.value;
+                          setFormData(prev => ({
+                            ...prev,
+                            coverFile: null,
+                            coverUrl: url,
+                            coverPreview: url.trim() ? url.trim() : ''
+                          }));
+                        }}
+                        className="mt-2 w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs outline-none focus:border-indigo-500"
+                      />
                     </div>
 
                     <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
