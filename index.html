@@ -61,10 +61,9 @@
       else if (diffMonths < 12) text = `${diffMonths} เดือนที่แล้ว`;
       else text = `${diffYears} ปีที่แล้ว`;
 
-      // แจ้งเตือนสีตามระยะเวลาที่ไม่ได้อัปเดต (ช่วยเช็กเรื่องโดน LC หรือหยุดอัป)
       let level = 'normal';
-      if (diffDays >= 60) level = 'danger';     // 2 เดือนขึ้นไป -> สีแดง
-      else if (diffDays >= 30) level = 'warn';  // 1-2 เดือน -> สีส้ม
+      if (diffDays >= 60) level = 'danger';
+      else if (diffDays >= 30) level = 'warn';
 
       return { text, level, fullDate };
     };
@@ -149,10 +148,14 @@
 
       const [darkMode, setDarkMode] = useState(() => localStorage.getItem('komalog_theme') !== 'light');
       const [viewMode, setViewMode] = useState(() => localStorage.getItem('komalog_view') || 'grid');
+      const [sortBy, setSortBy] = useState(() => localStorage.getItem('komalog_sort') || 'updated_desc'); // updated_desc | title_asc | created_desc | chapter_desc | chapter_asc
       const [isDarkWorldMode, setIsDarkWorldMode] = useState(false);
       const [activeTab, setActiveTab] = useState('active');
       const [statusFilter, setStatusFilter] = useState('all');
       const [searchQuery, setSearchQuery] = useState('');
+
+      // --- Frozen Order State (ตรึงลำดับการ์ดไม่ให้เด้งหนีตอนกด +1 +2 +3) ---
+      const [displayOrder, setDisplayOrder] = useState([]);
 
       const [isModalOpen, setIsModalOpen] = useState(false);
       const [editingItem, setEditingItem] = useState(null);
@@ -191,6 +194,36 @@
       }, [viewMode]);
 
       useEffect(() => {
+        localStorage.setItem('komalog_sort', sortBy);
+      }, [sortBy]);
+
+      // --- คำนวณลำดับการแสดงผลใหม่เฉพาะตอน โหลดข้อมูล / เปลี่ยนโหมดเรียง / เปลี่ยนแท็บ / ค้นหา ---
+      const sortItemsList = (list, mode) => {
+        const sorted = [...list];
+        if (mode === 'updated_desc') {
+          sorted.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        } else if (mode === 'title_asc') {
+          sorted.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'th'));
+        } else if (mode === 'created_desc') {
+          sorted.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+        } else if (mode === 'chapter_desc') {
+          sorted.sort((a, b) => (Number(b.currentChapter) || 0) - (Number(a.currentChapter) || 0));
+        } else if (mode === 'chapter_asc') {
+          sorted.sort((a, b) => (Number(a.currentChapter) || 0) - (Number(b.currentChapter) || 0));
+        }
+        return sorted;
+      };
+
+      const rebuildDisplayOrder = (sourceItems = items) => {
+        const sorted = sortItemsList(sourceItems, sortBy);
+        setDisplayOrder(sorted.map(i => i.id));
+      };
+
+      useEffect(() => {
+        rebuildDisplayOrder();
+      }, [sortBy, activeTab, statusFilter, isDarkWorldMode, searchQuery]);
+
+      useEffect(() => {
         if (config.owner && config.repo && config.token) {
           fetchDataFromGitHub();
         }
@@ -205,7 +238,6 @@
         });
       }, [items, isDarkWorldMode]);
 
-      // --- ดักจับการกด Ctrl+V บนคอมพิวเตอร์ ---
       useEffect(() => {
         if (!isModalOpen) return;
 
@@ -240,7 +272,6 @@
         }));
       };
 
-      // --- ปุ่มวางรูปจาก Clipboard สำหรับมือถือ & คอม ---
       const handlePasteFromClipboardButton = async () => {
         setPasteMessage('');
         if (!navigator.clipboard || !navigator.clipboard.read) {
@@ -258,7 +289,6 @@
               return;
             }
           }
-          // ถ้าใน Clipboard เป็นข้อความ URL รูปภาพ
           for (const item of clipboardContents) {
             if (item.types.includes('text/plain')) {
               const textBlob = await item.getType('text/plain');
@@ -289,6 +319,7 @@
 
           if (res.status === 404) {
             setItems([]);
+            setDisplayOrder([]);
             setFileSha(null);
             setSyncStatus('saved');
             return;
@@ -300,6 +331,7 @@
           setFileSha(data.sha);
           const parsedItems = JSON.parse(decodeBase64(data.content));
           setItems(parsedItems);
+          rebuildDisplayOrder(parsedItems);
           setSyncStatus('saved');
         } catch (err) {
           setSyncStatus('error');
@@ -375,43 +407,52 @@
         return path;
       };
 
+      // --- กด +1 +2 +3: อัปเดตเลขตอนและเวลา แต่ไม่เปลี่ยน displayOrder เพื่อไม่ให้การ์ดเด้งหนี ---
       const handleIncrement = (id, amount) => {
-        const updated = items.map(item => {
-          if (item.id === id) {
-            const nextChap = Math.round((Number(item.currentChapter) + amount) * 10) / 10;
-            return { ...item, currentChapter: nextChap, updatedAt: Date.now() };
-          }
-          return item;
+        setItems(prev => {
+          const updated = prev.map(item => {
+            if (item.id === id) {
+              const nextChap = Math.round(((Number(item.currentChapter) || 0) + amount) * 10) / 10;
+              return { ...item, currentChapter: nextChap, updatedAt: Date.now() };
+            }
+            return item;
+          });
+          persistToGitHub(updated);
+          return updated;
         });
-        setItems(updated);
-        persistToGitHub(updated);
       };
 
       const handleSaveInlineChapter = (id) => {
         const val = parseFloat(tempChapterVal);
         if (!isNaN(val) && val >= 0) {
-          const updated = items.map(item => 
-            item.id === id ? { ...item, currentChapter: val, updatedAt: Date.now() } : item
-          );
-          setItems(updated);
-          persistToGitHub(updated);
+          setItems(prev => {
+            const updated = prev.map(item => 
+              item.id === id ? { ...item, currentChapter: val, updatedAt: Date.now() } : item
+            );
+            persistToGitHub(updated);
+            return updated;
+          });
         }
         setEditingChapterId(null);
       };
 
       const handleStatusChange = (id, newStatus) => {
-        const updated = items.map(item => 
-          item.id === id ? { ...item, status: newStatus, updatedAt: Date.now() } : item
-        );
-        setItems(updated);
-        persistToGitHub(updated);
+        setItems(prev => {
+          const updated = prev.map(item => 
+            item.id === id ? { ...item, status: newStatus, updatedAt: Date.now() } : item
+          );
+          persistToGitHub(updated);
+          return updated;
+        });
       };
 
       const handleDelete = (id, title) => {
         if (!confirm(`ต้องการลบ "${title}" ออกจากรายการใช่ไหม?`)) return;
-        const updated = items.filter(item => item.id !== id);
-        setItems(updated);
-        persistToGitHub(updated);
+        setItems(prev => {
+          const updated = prev.filter(item => item.id !== id);
+          persistToGitHub(updated);
+          return updated;
+        });
       };
 
       const handleFormSubmit = async (e) => {
@@ -467,6 +508,8 @@
               updatedAt: Date.now()
             };
             updated = [newItem, ...items];
+            // เพิ่มเรื่องใหม่ให้ขึ้นอันดับ 1 ในลำดับแสดงผลทันที
+            setDisplayOrder(prev => [newItem.id, ...prev]);
           }
 
           setItems(updated);
@@ -514,6 +557,7 @@
 
       const modeItems = items.filter(item => Boolean(item.isDarkWorld) === isDarkWorldMode);
 
+      // ใช้ displayOrder ที่ตรึงไว้เพื่อไม่ให้การ์ดเด้งหนีตอนกด +1 +2 +3
       const filteredItems = modeItems
         .filter(item => {
           if (activeTab === 'completed') return item.status === 'completed';
@@ -522,15 +566,20 @@
           return true;
         })
         .filter(item => item.title.toLowerCase().includes(searchQuery.toLowerCase()))
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .sort((a, b) => {
+          const idxA = displayOrder.indexOf(a.id);
+          const idxB = displayOrder.indexOf(b.id);
+          if (idxA === -1 && idxB === -1) return 0;
+          if (idxA === -1) return -1;
+          if (idxB === -1) return 1;
+          return idxA - idxB;
+        });
 
       const activeCount = modeItems.filter(i => i.status !== 'completed').length;
       const completedCount = modeItems.filter(i => i.status === 'completed').length;
 
       const accentBg = isDarkWorldMode ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700';
       const accentText = isDarkWorldMode ? 'text-rose-500 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400';
-
-      // Helper ดึงรูปปก (รองรับทั้งไฟล์ GitHub และ Image URL)
       const getItemCover = (item) => item.coverUrl || (item.coverPath ? coverCache[item.coverPath] : null);
 
       return (
@@ -673,8 +722,8 @@
               </div>
             )}
 
-            {/* --- Tabs & Search Bar --- */}
-            <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            {/* --- Tabs, Filter, Sort & Search Bar --- */}
+            <div className="mt-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="flex gap-2">
                 <button
                   onClick={() => setActiveTab('active')}
@@ -711,12 +760,26 @@
                   </select>
                 )}
 
+                {/* เมนูเลือกการเรียงลำดับ (Sort Dropdown) */}
+                <select
+                  value={sortBy}
+                  onChange={e => setSortBy(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500"
+                  title="เลือกวิธีการเรียงลำดับ"
+                >
+                  <option value="updated_desc">เรียง: อัปเดตล่าสุด</option>
+                  <option value="title_asc">เรียง: ชื่อเรื่อง (ก-ฮ / A-Z)</option>
+                  <option value="created_desc">เรียง: วันที่เพิ่ม (ใหม่ก่อน)</option>
+                  <option value="chapter_desc">เรียง: จำนวนตอน (มาก→น้อย)</option>
+                  <option value="chapter_asc">เรียง: จำนวนตอน (น้อย→มาก)</option>
+                </select>
+
                 <input
                   type="text"
                   placeholder={isDarkWorldMode ? 'ค้นหาใน Dark World...' : 'ค้นหาชื่อเรื่อง...'}
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500 w-full sm:w-56"
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-indigo-500 w-full sm:w-52"
                 />
               </div>
             </div>
@@ -775,7 +838,6 @@
                           >
                             {item.title}
                           </a>
-                          {/* ป้ายเวลาอัปเดตล่าสุด */}
                           <div
                             className={`mt-1.5 text-[11px] flex items-center gap-1 ${
                               relTime.level === 'danger' ? 'text-rose-500 font-semibold' :
@@ -898,7 +960,6 @@
                               <option value="completed" className="dark:bg-slate-900">อ่านจบ</option>
                             </select>
 
-                            {/* ป้ายเวลาอัปเดตล่าสุดในมุมมอง List */}
                             <span
                               className={`text-[11px] flex items-center gap-1 ${
                                 relTime.level === 'danger' ? 'text-rose-500 font-semibold' :
@@ -1042,7 +1103,6 @@
                       />
                     </label>
 
-                    {/* --- โซนรูปหน้าปก: รองรับ มือถือ (ปุ่มวาง + URL) & คอม (Ctrl+V + Drag&Drop) --- */}
                     <div>
                       <label className="block text-xs font-medium mb-1">รูปหน้าปก (ไม่ต้องเซฟลงเครื่องก็ได้)</label>
                       <div
@@ -1078,7 +1138,6 @@
                             </p>
 
                             <div className="flex flex-wrap justify-center gap-2">
-                              {/* ปุ่มวางรูปจาก Clipboard (เหมาะกับมือถือมาก) */}
                               <button
                                 type="button"
                                 onClick={handlePasteFromClipboardButton}
@@ -1087,7 +1146,6 @@
                                 <span>📋 วางรูปจาก Clipboard</span>
                               </button>
 
-                              {/* ปุ่มเลือกไฟล์จากเครื่อง */}
                               <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition">
                                 เลือกไฟล์รูป
                                 <input
@@ -1109,7 +1167,6 @@
                         )}
                       </div>
 
-                      {/* ช่องวางลิงก์รูปภาพโดยตรง (ทางเลือกเสริมบนมือถือที่เร็วที่สุด) */}
                       <input
                         type="url"
                         placeholder="หรือวางลิงก์รูปภาพโดยตรง (https://...)"
